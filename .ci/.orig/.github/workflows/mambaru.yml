@@ -50,23 +50,16 @@ jobs:
         run: bash setup.sh
         working-directory: ./.github/workflows
 
-      - name: Coverage report and commit submodules
+      - name: Tests and commit submodules
         run: |
           echo "Субмодули подключаются при первой сборке (фиксируем их)"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git config user.name "github-actions[bot]"
           git config pull.rebase true
           git pull origin master
-          make coverage-report
+          make tests
           git add -u
           git commit -m "[subm] build submodule autocommit" || true
-
-      - name: Upload coverage to Codecov
-        uses: codecov/codecov-action@v5
-        with:
-          token: ${{ secrets.CODECOV_TOKEN }}
-          directory: ./build
-          fail_ci_if_error: false
 
       - name: Push to master and delete mambaru
         env:
