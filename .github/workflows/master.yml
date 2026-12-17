@@ -1,55 +1,110 @@
-name: C++ CI
+name: C++ CI (master)
 
 on:
   push:
     branches:
       - master
 
+permissions:
+  contents: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
-    - uses: actions/checkout@v1
-    - name: setup
-      run: |
-        export GITHUB_REPOSITORY=${GITHUB_REPOSITORY}
-        bash setup.sh
-      working-directory: ./.github/workflows
+      - name: Checkout
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [ -z "${TOKEN}" ]; then
+            echo "github.token пустой. Settings → Actions → General → Workflow permissions: Read and write permissions."
+            exit 1
+          fi
+          auth=$(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)
+          echo "::add-mask::${auth}"
+          {
+            echo "GIT_CONFIG_COUNT=2"
+            echo "GIT_CONFIG_KEY_0=safe.directory"
+            echo "GIT_CONFIG_VALUE_0=*"
+            echo "GIT_CONFIG_KEY_1=http.https://github.com/.extraheader"
+            echo "GIT_CONFIG_VALUE_1=AUTHORIZATION: basic ${auth}"
+          } >> "$GITHUB_ENV"
+          export GIT_CONFIG_COUNT=2
+          export GIT_CONFIG_KEY_0="safe.directory"
+          export GIT_CONFIG_VALUE_0="*"
+          export GIT_CONFIG_KEY_1="http.https://github.com/.extraheader"
+          export GIT_CONFIG_VALUE_1="AUTHORIZATION: basic ${auth}"
+          git init
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git fetch --prune --no-recurse-submodules origin \
+            '+refs/heads/*:refs/remotes/origin/*' \
+            '+refs/tags/*:refs/tags/*'
+          git checkout -B "${GITHUB_REF_NAME}" "${GITHUB_SHA}"
 
+      - name: Setup
+        run: bash setup.sh
+        working-directory: ./.github/workflows
 
-    - name: make coverage
-      run: |
-        make coverage
-        pushd build
-          export CODECOV_TOKEN=${{ secrets.CODECOV_TOKEN }}
-          bash <(curl -s https://codecov.io/bash)
-        popd
+      - name: Make coverage
+        run: make coverage
 
-    - name: make docs
-      run: |
-        make doc
+      - name: Upload coverage to Codecov
+        uses: codecov/codecov-action@v5
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          directory: ./build
+          fail_ci_if_error: false
 
-    - name: push docs
-      run: |
-        git clone -b gh-pages https://${{ secrets.ACCESS_TOKEN }}@github.com/${GITHUB_REPOSITORY}.git /tmp/gh-pages
-        docdir="$PWD/docs/html/"
-        pushd /tmp/gh-pages
-          git config --global user.email "migashko@gmail.com"
-          git config --global user.name "Vladimir Migashko"
-          rsync -arv --update $docdir ./
-          git add --all
-          COMMIT_MESSAGE="Update pages on $(date +'%Y-%m-%d %H:%M:%S')"
-          git diff-index --quiet --cached HEAD -- && echo "No changes!" && exit 0 || echo $COMMIT_MESSAGE
-          git commit -m "${COMMIT_MESSAGE}"
-          git push https://${{ secrets.ACCESS_TOKEN }}@github.com/${GITHUB_REPOSITORY}.git gh-pages:gh-pages
-        popd
+      - name: Make docs
+        run: make doc
 
-    - name: push tag
-      run: |
-        git pull --tags --force https://${{ secrets.ACCESS_TOKEN }}@github.com/${GITHUB_REPOSITORY}.git
-        tag=$(git describe --tags `git rev-list --tags --max-count=1`)
-        echo "  tag=$tag"
-        git config --global user.email "migashko@gmail.com"
-        git config --global user.name "Vladimir Migashko"
-        git tag --force -a $tag -m "update from github actions"
-        git push --force --tags https://${{ secrets.ACCESS_TOKEN }}@github.com/${GITHUB_REPOSITORY}.git HEAD:master
+      - name: Push docs
+        run: |
+          docdir="$PWD/docs/html/"
+          if [ ! -d "$docdir" ]; then
+            echo "Docs directory $docdir not found, skipping"
+            exit 0
+          fi
+
+          if git ls-remote --exit-code --heads origin gh-pages >/dev/null 2>&1; then
+            git fetch origin gh-pages:gh-pages
+            git worktree add /tmp/gh-pages gh-pages
+          else
+            git worktree add --orphan -b gh-pages /tmp/gh-pages
+          fi
+
+          pushd /tmp/gh-pages
+            git config user.email "github-actions[bot]@users.noreply.github.com"
+            git config user.name "github-actions[bot]"
+            rsync -arv --delete --exclude='.git' "$docdir" ./
+            git add --all
+            COMMIT_MESSAGE="Update pages on $(date +'%Y-%m-%d %H:%M:%S')"
+            if git rev-parse --verify HEAD >/dev/null 2>&1 && git diff-index --quiet --cached HEAD --; then
+              echo "No changes!"
+            else
+              echo "$COMMIT_MESSAGE"
+              git commit -m "$COMMIT_MESSAGE"
+              git push origin gh-pages:gh-pages
+            fi
+          popd
+          git worktree remove --force /tmp/gh-pages
+
+      - name: Push tag
+        run: |
+          git fetch --tags --force origin
+          tag_commit=$(git rev-list --tags --max-count=1 || true)
+          if [ -z "$tag_commit" ]; then
+            echo "No tags found, skipping tag update"
+            exit 0
+          fi
+          tag=$(git describe --tags "$tag_commit")
+          echo "  tag=$tag"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git config user.name "github-actions[bot]"
+          git tag --force -a "$tag" -m "update from github actions"
+          git push --force origin "refs/tags/$tag"

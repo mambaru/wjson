@@ -1,35 +1,90 @@
-name: C++ CI
+name: C++ CI (mambaru)
 
 on:
   push:
     branches:
       - mambaru
 
+permissions:
+  contents: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v1
+      - name: Checkout
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [ -z "${TOKEN}" ]; then
+            echo "github.token пустой. Settings → Actions → General → Workflow permissions: Read and write permissions."
+            exit 1
+          fi
+          auth=$(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)
+          echo "::add-mask::${auth}"
+          {
+            echo "GIT_CONFIG_COUNT=2"
+            echo "GIT_CONFIG_KEY_0=safe.directory"
+            echo "GIT_CONFIG_VALUE_0=*"
+            echo "GIT_CONFIG_KEY_1=http.https://github.com/.extraheader"
+            echo "GIT_CONFIG_VALUE_1=AUTHORIZATION: basic ${auth}"
+          } >> "$GITHUB_ENV"
+          export GIT_CONFIG_COUNT=2
+          export GIT_CONFIG_KEY_0="safe.directory"
+          export GIT_CONFIG_VALUE_0="*"
+          export GIT_CONFIG_KEY_1="http.https://github.com/.extraheader"
+          export GIT_CONFIG_VALUE_1="AUTHORIZATION: basic ${auth}"
+          git init
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git fetch --prune --no-recurse-submodules origin \
+            '+refs/heads/*:refs/remotes/origin/*' \
+            '+refs/tags/*:refs/tags/*'
+          git checkout -B "${GITHUB_REF_NAME}" "${GITHUB_SHA}"
 
       - name: Install packages
-        run: |
-          export GITHUB_REPOSITORY=${GITHUB_REPOSITORY}
-          bash setup.sh
+        run: bash setup.sh
         working-directory: ./.github/workflows
 
-      - name: Coverage report and push to master branches
+      - name: Coverage report and commit submodules
         run: |
-          echo "Субмодули подключаються при первой сборке (фиксируем их)"
-          git config --global user.email "migashko@gmail.com"
-          git config --global user.name "Vladimir Migashko"
+          echo "Субмодули подключаются при первой сборке (фиксируем их)"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git config user.name "github-actions[bot]"
           git config pull.rebase true
           git pull origin master
           make coverage-report
-          git add .
-          git commit -am "[subm] build submodule autocommit" || true
-          pushd build
-             export CODECOV_TOKEN=${{ secrets.CODECOV_TOKEN }}
-             bash <(curl -s https://codecov.io/bash) || echo "Coverage FAIL!"
-          popd
-          git push https://${{ secrets.ACCESS_TOKEN }}@github.com/${GITHUB_REPOSITORY}.git HEAD:master
-          git push https://${{ secrets.ACCESS_TOKEN }}@github.com/${GITHUB_REPOSITORY}.git :mambaru || echo "Delete mambaru FAIL"
+          git add -u
+          git commit -m "[subm] build submodule autocommit" || true
+
+      - name: Upload coverage to Codecov
+        uses: codecov/codecov-action@v5
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          directory: ./build
+          fail_ci_if_error: false
+
+      - name: Push to master and delete mambaru
+        env:
+          ACCESS_TOKEN: ${{ secrets.ACCESS_TOKEN }}
+        run: |
+          set -euo pipefail
+          # ACCESS_TOKEN нужен, чтобы push в master запустил master.yml.
+          # Пустой секрет не подставляем в выражение: иначе токен затирается целиком.
+          if [ -n "${ACCESS_TOKEN}" ]; then
+            auth=$(printf 'x-access-token:%s' "$ACCESS_TOKEN" | base64 -w0)
+            echo "::add-mask::${auth}"
+            export GIT_CONFIG_COUNT=2
+            export GIT_CONFIG_KEY_0="safe.directory"
+            export GIT_CONFIG_VALUE_0="*"
+            export GIT_CONFIG_KEY_1="http.https://github.com/.extraheader"
+            export GIT_CONFIG_VALUE_1="AUTHORIZATION: basic ${auth}"
+          else
+            echo "ACCESS_TOKEN не задан: push через GITHUB_TOKEN, workflow на master не запустится."
+          fi
+          git push origin HEAD:master
+          git push origin :mambaru || echo "Delete mambaru FAIL"
