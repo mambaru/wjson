@@ -1,4 +1,4 @@
 variables:
-  RELEASE_TAG: "0.9.8"
+  RELEASE_TAG: "0.9.9"
   RELEASE_BRANCH: "release-0.9"
 
